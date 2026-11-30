@@ -1,13 +1,19 @@
 import { Env, errorResponse, jsonResponse } from '../../../server/cf-env';
-import type { Product } from '../../../shared/types';
+import type {
+  CreateDeliveriesResponse,
+  DeliveryItemPayload,
+  Product,
+} from '../../../shared/types';
 
-interface DeliveryItemInput {
-  product_id: number;
+interface ValidatedItem {
+  product_name: string;
+  unit_price: number;
   quantity: number;
+  update_master_price: boolean;
 }
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
-  let body: { delivery_date?: string; items?: DeliveryItemInput[] };
+  let body: { delivery_date?: string; items?: DeliveryItemPayload[] };
   try {
     body = await request.json();
   } catch {
@@ -19,8 +25,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return errorResponse('納品日は YYYY-MM-DD 形式で指定してください。', 400);
   }
 
-  const items = Array.isArray(body.items) ? body.items : [];
-  if (items.length === 0) {
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (rawItems.length === 0) {
     return errorResponse('商品を1件以上追加してください。', 400);
   }
 
@@ -40,41 +46,84 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     );
   }
 
-  // バリデーションと商品ID収集
-  const productIds = new Set<number>();
-  for (const item of items) {
-    const pid = Number(item.product_id);
-    const qty = Number(item.quantity);
-    if (!Number.isInteger(pid) || pid <= 0) {
-      return errorResponse('商品が正しく選択されていません。', 400);
+  // 入力バリデーション
+  const items: ValidatedItem[] = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const raw = rawItems[i];
+    const productName = String(raw.product_name ?? '').trim();
+    const unitPrice = Number(raw.unit_price);
+    const quantity = Number(raw.quantity);
+
+    if (!productName) {
+      return errorResponse(`${i + 1}行目の商品名を入力してください。`, 400);
     }
-    if (!Number.isInteger(qty) || qty <= 0) {
-      return errorResponse('数量は1以上の整数で入力してください。', 400);
+    if (!Number.isInteger(unitPrice) || unitPrice < 0) {
+      return errorResponse(`${i + 1}行目の単価は0以上の整数で入力してください。`, 400);
     }
-    productIds.add(pid);
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      return errorResponse(`${i + 1}行目の数量は1以上の整数で入力してください。`, 400);
+    }
+
+    items.push({
+      product_name: productName,
+      unit_price: unitPrice,
+      quantity,
+      update_master_price: Boolean(raw.update_master_price),
+    });
   }
 
-  // マスタから最新の商品名・単価を取得（登録時点のスナップショットとして使用）
-  const idList = Array.from(productIds);
-  const placeholders = idList.map(() => '?').join(', ');
+  // 既存の有効な商品マスタを全件取得し、商品名で引けるようにする
   const productsRes = await env.DB.prepare(
-    `SELECT id, name, unit_price, is_active FROM products WHERE id IN (${placeholders}) AND is_active = 1`
-  )
-    .bind(...idList)
-    .all<Product>();
+    'SELECT id, name, unit_price, is_active FROM products WHERE is_active = 1'
+  ).all<Product>();
 
-  const productMap = new Map<number, Product>();
+  const productByName = new Map<string, Product>();
   for (const p of productsRes.results ?? []) {
-    productMap.set(p.id, p);
+    productByName.set(p.name.trim(), p);
   }
 
-  for (const pid of idList) {
-    if (!productMap.has(pid)) {
-      return errorResponse('選択された商品マスタが見つかりません。画面を再読み込みしてください。', 400);
+  // 未登録の商品を順次マスタへ自動登録（同一送信内の重複商品名は1回だけ登録）
+  const autoRegisteredProducts: string[] = [];
+  const masterPriceUpdates = new Map<number, number>();
+  const resolvedItems: Array<{ product_id: number; item: ValidatedItem }> = [];
+
+  for (const item of items) {
+    let product = productByName.get(item.product_name);
+
+    if (!product) {
+      const insertRes = await env.DB.prepare(
+        'INSERT INTO products (name, unit_price, is_active) VALUES (?, ?, 1)'
+      )
+        .bind(item.product_name, item.unit_price)
+        .run();
+
+      const newId = Number(insertRes.meta.last_row_id);
+      product = {
+        id: newId,
+        name: item.product_name,
+        unit_price: item.unit_price,
+        is_active: 1,
+      };
+      productByName.set(item.product_name, product);
+      autoRegisteredProducts.push(item.product_name);
+    } else if (item.update_master_price && product.unit_price !== item.unit_price) {
+      masterPriceUpdates.set(product.id, item.unit_price);
+      product.unit_price = item.unit_price;
     }
+
+    resolvedItems.push({ product_id: product.id, item });
   }
 
   const statements: D1PreparedStatement[] = [];
+
+  // 既存マスタの単価更新が指定されていた場合のみマスタ単価を更新（過去明細には影響しない）
+  for (const [productId, newPrice] of masterPriceUpdates.entries()) {
+    statements.push(
+      env.DB.prepare(
+        "UPDATE products SET unit_price = ?, updated_at = datetime('now', '+9 hours') WHERE id = ?"
+      ).bind(newPrice, productId)
+    );
+  }
 
   // monthly_reports レコードを確実に作成
   statements.push(
@@ -84,9 +133,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     ).bind(yearMonth)
   );
 
-  // 各商品を納品明細に挿入（商品名・単価をスナップショット保存）
-  for (const item of items) {
-    const product = productMap.get(Number(item.product_id))!;
+  // 各商品を納品明細に挿入（入力時の商品名・単価をスナップショット保存）
+  for (const { product_id, item } of resolvedItems) {
     statements.push(
       env.DB.prepare(
         `INSERT INTO deliveries
@@ -95,10 +143,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       ).bind(
         yearMonth,
         deliveryDate,
-        product.id,
-        product.name,
-        product.unit_price,
-        Number(item.quantity)
+        product_id,
+        item.product_name,
+        item.unit_price,
+        item.quantity
       )
     );
   }
@@ -118,5 +166,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   await env.DB.batch(statements);
 
-  return jsonResponse({ ok: true, year_month: yearMonth, inserted_count: items.length }, 201);
+  const response: CreateDeliveriesResponse = {
+    ok: true,
+    year_month: yearMonth,
+    inserted_count: items.length,
+    auto_registered_products: autoRegisteredProducts,
+  };
+
+  return jsonResponse(response, 201);
 };
