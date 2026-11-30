@@ -27,6 +27,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return errorResponse('単価は0以上の整数で入力してください。', 400);
   }
 
+  const duplicate = await env.DB.prepare(
+    'SELECT id FROM products WHERE name = ? AND is_active = 1'
+  )
+    .bind(name)
+    .first();
+
+  if (duplicate) {
+    return errorResponse('同じ商品名がすでにマスタに登録されています。', 409);
+  }
+
   const result = await env.DB.prepare(
     'INSERT INTO products (name, unit_price, is_active) VALUES (?, ?, 1)'
   )
