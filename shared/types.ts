@@ -17,6 +17,20 @@ export interface DeliveryRecord {
   created_at?: string;
 }
 
+export interface DeliveryItemPayload {
+  product_name: string;
+  unit_price: number;
+  quantity: number;
+  update_master_price?: boolean;
+}
+
+export interface CreateDeliveriesResponse {
+  ok: boolean;
+  year_month: string;
+  inserted_count: number;
+  auto_registered_products: string[];
+}
+
 export interface MonthlySummaryRow {
   product_name: string;
   unit_price: number;
