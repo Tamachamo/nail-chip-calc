@@ -34,6 +34,16 @@ export const onRequestPut: PagesFunction<Env> = async ({ params, request, env })
     return errorResponse('商品が見つかりません。', 404);
   }
 
+  const duplicate = await env.DB.prepare(
+    'SELECT id FROM products WHERE name = ? AND is_active = 1 AND id != ?'
+  )
+    .bind(name, id)
+    .first();
+
+  if (duplicate) {
+    return errorResponse('同じ商品名がすでに他のマスタに登録されています。', 409);
+  }
+
   await env.DB.prepare(
     "UPDATE products SET name = ?, unit_price = ?, updated_at = datetime('now', '+9 hours') WHERE id = ?"
   )
