@@ -10,9 +10,11 @@ import {
   LogOut,
   Package,
   Plus,
+  Sparkles,
   Unlock,
 } from 'lucide-react';
 import type {
+  DeliveryItemPayload,
   MonthListItem,
   MonthlyDetailResponse,
   Product,
@@ -51,6 +53,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
+  const [infoBanner, setInfoBanner] = useState('');
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [showDeliveryModal, setShowDeliveryModal] = useState(false);
 
@@ -106,13 +109,25 @@ export default function App() {
 
   const handleCreateDeliveries = async (
     deliveryDate: string,
-    items: Array<{ product_id: number; quantity: number }>
+    items: DeliveryItemPayload[]
   ) => {
     const res = await api.createDeliveries(deliveryDate, items);
+
+    if (res.auto_registered_products.length > 0) {
+      setInfoBanner(
+        `商品マスタに自動登録しました：${res.auto_registered_products.join('、')}`
+      );
+      window.setTimeout(() => setInfoBanner(''), 5000);
+    }
+
     if (res.year_month !== selectedYM) {
       setSelectedYM(res.year_month);
     } else {
-      await Promise.all([loadMonthDetail(selectedYM), loadMonthsList()]);
+      await Promise.all([
+        loadProducts(),
+        loadMonthDetail(selectedYM),
+        loadMonthsList(),
+      ]);
     }
   };
 
@@ -262,6 +277,22 @@ export default function App() {
           </div>
         )}
 
+        {infoBanner && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 shrink-0 text-emerald-600" />
+              {infoBanner}
+            </span>
+            <button
+              type="button"
+              onClick={() => setInfoBanner('')}
+              className="text-xs underline shrink-0"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+
         {activeTab === 'monthly' ? (
           <>
             {/* 対象月コントロール & ステータス */}
@@ -313,7 +344,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={isConfirmed || products.length === 0}
+                    disabled={isConfirmed}
                     onClick={() => setShowDeliveryModal(true)}
                     className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
                   >
@@ -359,19 +390,6 @@ export default function App() {
                   )}
                 </div>
               </div>
-
-              {products.length === 0 && !loading && (
-                <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 text-xs text-amber-800 flex items-center justify-between gap-2">
-                  <span>まず「商品マスタ」タブから商品名と単価を登録してください。</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('master')}
-                    className="font-bold underline shrink-0"
-                  >
-                    マスタ登録へ
-                  </button>
-                </div>
-              )}
 
               {isConfirmed && monthDetail?.confirmed_at && (
                 <p className="text-xs text-stone-500">
