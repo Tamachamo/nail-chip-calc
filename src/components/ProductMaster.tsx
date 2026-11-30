@@ -143,7 +143,9 @@ export const ProductMaster: React.FC<ProductMasterProps> = ({
           </div>
         </form>
 
-        <p className="text-xs text-stone-500 mt-3">
+        <p className="text-xs text-stone-500 mt-3 leading-relaxed">
+          ※ 事前のマスタ登録は必須ではありません。「月次集計」の納品追加から新しい商品名と単価を入力すると、自動的にこのマスタへ登録されます。
+          <br />
           ※ マスタの単価を変更・削除しても、すでに登録済みの納品データや過去月の金額は変更されません。
         </p>
 
@@ -163,7 +165,7 @@ export const ProductMaster: React.FC<ProductMasterProps> = ({
 
         {products.length === 0 ? (
           <div className="p-8 text-center text-sm text-stone-500">
-            まだ商品が登録されていません。上のフォームから追加してください。
+            まだ商品が登録されていません。上のフォームから追加するか、「月次集計」の納品追加から入力すると自動で登録されます。
           </div>
         ) : (
           <table className="w-full text-sm border-collapse">
