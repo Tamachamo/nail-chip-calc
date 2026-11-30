@@ -1,4 +1,6 @@
 import type {
+  CreateDeliveriesResponse,
+  DeliveryItemPayload,
   MonthListItem,
   MonthlyDetailResponse,
   Product,
@@ -110,15 +112,12 @@ export const api = {
 
   async createDeliveries(
     delivery_date: string,
-    items: Array<{ product_id: number; quantity: number }>
-  ): Promise<{ year_month: string; inserted_count: number }> {
-    return request<{ ok: boolean; year_month: string; inserted_count: number }>(
-      '/api/deliveries',
-      {
-        method: 'POST',
-        body: JSON.stringify({ delivery_date, items }),
-      }
-    );
+    items: DeliveryItemPayload[]
+  ): Promise<CreateDeliveriesResponse> {
+    return request<CreateDeliveriesResponse>('/api/deliveries', {
+      method: 'POST',
+      body: JSON.stringify({ delivery_date, items }),
+    });
   },
 
   async deleteDelivery(id: number): Promise<void> {
