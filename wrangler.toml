@@ -1,0 +1,8 @@
+name = "nail-chip-calc"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nail-chip-calc-db"
+database_id = "800aa990-9a2c-49e3-a7f2-6353e7f98ebd"

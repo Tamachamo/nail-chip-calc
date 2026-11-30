@@ -1,0 +1,43 @@
+import { Env, errorResponse, jsonResponse } from '../../../server/cf-env';
+import type { Product } from '../../../shared/types';
+
+export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
+  const { results } = await env.DB.prepare(
+    'SELECT id, name, unit_price, is_active, created_at FROM products WHERE is_active = 1 ORDER BY id ASC'
+  ).all<Product>();
+
+  return jsonResponse({ products: results ?? [] });
+};
+
+export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+  let body: { name?: string; unit_price?: number };
+  try {
+    body = await request.json();
+  } catch {
+    return errorResponse('リクエスト形式が不正です。', 400);
+  }
+
+  const name = String(body.name ?? '').trim();
+  const unitPrice = Number(body.unit_price);
+
+  if (!name) {
+    return errorResponse('商品名を入力してください。', 400);
+  }
+  if (!Number.isInteger(unitPrice) || unitPrice < 0) {
+    return errorResponse('単価は0以上の整数で入力してください。', 400);
+  }
+
+  const result = await env.DB.prepare(
+    'INSERT INTO products (name, unit_price, is_active) VALUES (?, ?, 1)'
+  )
+    .bind(name, unitPrice)
+    .run();
+
+  const inserted = await env.DB.prepare(
+    'SELECT id, name, unit_price, is_active, created_at FROM products WHERE id = ?'
+  )
+    .bind(result.meta.last_row_id)
+    .first<Product>();
+
+  return jsonResponse({ product: inserted }, 201);
+};

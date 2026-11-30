@@ -1,0 +1,482 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Calculator,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  History,
+  Lock,
+  LogOut,
+  Package,
+  Plus,
+  Unlock,
+} from 'lucide-react';
+import type {
+  MonthListItem,
+  MonthlyDetailResponse,
+  Product,
+} from '../shared/types';
+import {
+  api,
+  ApiError,
+  clearPasscode,
+  getSavedPasscode,
+} from './lib/api';
+import {
+  formatYearMonth,
+  formatYen,
+  getCurrentYearMonth,
+  shiftYearMonth,
+} from './lib/format';
+import { PasscodeGate } from './components/PasscodeGate';
+import { SummaryTable } from './components/SummaryTable';
+import { DeliveryHistory } from './components/DeliveryHistory';
+import { DeliveryModal } from './components/DeliveryModal';
+import { ProductMaster } from './components/ProductMaster';
+
+type ActiveTab = 'monthly' | 'master';
+
+export default function App() {
+  const [authenticated, setAuthenticated] = useState<boolean>(
+    () => Boolean(getSavedPasscode())
+  );
+  const [activeTab, setActiveTab] = useState<ActiveTab>('monthly');
+  const [selectedYM, setSelectedYM] = useState<string>(getCurrentYearMonth);
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [monthsList, setMonthsList] = useState<MonthListItem[]>([]);
+  const [monthDetail, setMonthDetail] = useState<MonthlyDetailResponse | null>(null);
+
+  const [loading, setLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [errorBanner, setErrorBanner] = useState('');
+  const [copiedNotice, setCopiedNotice] = useState(false);
+  const [showDeliveryModal, setShowDeliveryModal] = useState(false);
+
+  const handleApiError = useCallback((err: unknown) => {
+    if (err instanceof ApiError && err.status === 401) {
+      clearPasscode();
+      setAuthenticated(false);
+      return;
+    }
+    setErrorBanner(err instanceof Error ? err.message : '通信エラーが発生しました。');
+  }, []);
+
+  const loadProducts = useCallback(async () => {
+    const list = await api.getProducts();
+    setProducts(list);
+  }, []);
+
+  const loadMonthsList = useCallback(async () => {
+    const list = await api.getMonths();
+    setMonthsList(list);
+  }, []);
+
+  const loadMonthDetail = useCallback(async (ym: string) => {
+    const detail = await api.getMonthDetail(ym);
+    setMonthDetail(detail);
+  }, []);
+
+  const refreshAll = useCallback(
+    async (ym: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        await Promise.all([loadProducts(), loadMonthsList(), loadMonthDetail(ym)]);
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [loadProducts, loadMonthsList, loadMonthDetail, handleApiError]
+  );
+
+  useEffect(() => {
+    if (authenticated) {
+      void refreshAll(selectedYM);
+    }
+  }, [authenticated, selectedYM, refreshAll]);
+
+  const handleLogout = () => {
+    clearPasscode();
+    setAuthenticated(false);
+  };
+
+  const handleCreateDeliveries = async (
+    deliveryDate: string,
+    items: Array<{ product_id: number; quantity: number }>
+  ) => {
+    const res = await api.createDeliveries(deliveryDate, items);
+    if (res.year_month !== selectedYM) {
+      setSelectedYM(res.year_month);
+    } else {
+      await Promise.all([loadMonthDetail(selectedYM), loadMonthsList()]);
+    }
+  };
+
+  const handleDeleteDelivery = async (id: number) => {
+    setErrorBanner('');
+    try {
+      await api.deleteDelivery(id);
+      await Promise.all([loadMonthDetail(selectedYM), loadMonthsList()]);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleConfirmMonth = async () => {
+    if (
+      !window.confirm(
+        `${formatYearMonth(selectedYM)}分を確定してデータベースに保存しますか？\n（確定後は誤操作防止のためロックされますが、必要時に解除も可能です）`
+      )
+    ) {
+      return;
+    }
+    setActionBusy(true);
+    setErrorBanner('');
+    try {
+      await api.confirmMonth(selectedYM);
+      await Promise.all([loadMonthDetail(selectedYM), loadMonthsList()]);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleReopenMonth = async () => {
+    if (
+      !window.confirm(
+        `${formatYearMonth(selectedYM)}分の確定を解除して、再編集できるようにしますか？`
+      )
+    ) {
+      return;
+    }
+    setActionBusy(true);
+    setErrorBanner('');
+    try {
+      await api.reopenMonth(selectedYM);
+      await Promise.all([loadMonthDetail(selectedYM), loadMonthsList()]);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCopySummary = async () => {
+    if (!monthDetail || monthDetail.summary.length === 0) return;
+    const lines = [
+      `【${formatYearMonth(monthDetail.year_month)} ネイルチップ制作費】`,
+      ...monthDetail.summary.map(
+        (r) =>
+          `・${r.product_name}：${r.total_quantity}個 × ${formatYen(r.unit_price)} = ${formatYen(r.total_amount)}`
+      ),
+      '--------------------',
+      `合計：${monthDetail.total_quantity}個 / ${formatYen(monthDetail.grand_total)}`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedNotice(true);
+      setTimeout(() => setCopiedNotice(false), 2000);
+    } catch {
+      setErrorBanner('クリップボードへのコピーに失敗しました。');
+    }
+  };
+
+  if (!authenticated) {
+    return <PasscodeGate onAuthenticated={() => setAuthenticated(true)} />;
+  }
+
+  const isConfirmed = monthDetail?.status === 'confirmed';
+
+  return (
+    <div className="min-h-screen bg-stone-50 pb-12">
+      {/* ヘッダー */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-stone-200">
+        <div className="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+              <Calculator className="w-4 h-4" />
+            </div>
+            <h1 className="text-sm sm:text-base font-bold text-stone-800 truncate">
+              ネイルチップ制作費 計算ツール
+            </h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-500 hover:text-stone-800 hover:bg-stone-100 flex items-center gap-1 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            ロック
+          </button>
+        </div>
+
+        {/* タブ */}
+        <div className="max-w-4xl mx-auto px-4 flex gap-1 border-t border-stone-100">
+          <button
+            type="button"
+            onClick={() => setActiveTab('monthly')}
+            className={`px-4 py-2.5 text-sm font-semibold border-b-2 flex items-center gap-1.5 transition ${
+              activeTab === 'monthly'
+                ? 'border-rose-600 text-rose-700'
+                : 'border-transparent text-stone-500 hover:text-stone-800'
+            }`}
+          >
+            <Calculator className="w-4 h-4" />
+            月次集計
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('master')}
+            className={`px-4 py-2.5 text-sm font-semibold border-b-2 flex items-center gap-1.5 transition ${
+              activeTab === 'master'
+                ? 'border-rose-600 text-rose-700'
+                : 'border-transparent text-stone-500 hover:text-stone-800'
+            }`}
+          >
+            <Package className="w-4 h-4" />
+            商品マスタ
+            <span className="ml-0.5 text-xs px-1.5 py-0.5 rounded-full bg-stone-100 text-stone-600">
+              {products.length}
+            </span>
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto px-4 pt-5 space-y-5">
+        {errorBanner && (
+          <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+            <span>{errorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setErrorBanner('')}
+              className="text-xs underline shrink-0"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'monthly' ? (
+          <>
+            {/* 対象月コントロール & ステータス */}
+            <div className="bg-white rounded-xl border border-stone-200 p-4 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedYM((ym) => shiftYearMonth(ym, -1))}
+                    className="p-2 rounded-lg border border-stone-200 hover:bg-stone-100 text-stone-600"
+                    title="前月"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <input
+                    type="month"
+                    value={selectedYM}
+                    onChange={(e) => {
+                      if (e.target.value) setSelectedYM(e.target.value);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-stone-300 text-sm font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-rose-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSelectedYM((ym) => shiftYearMonth(ym, 1))}
+                    className="p-2 rounded-lg border border-stone-200 hover:bg-stone-100 text-stone-600"
+                    title="翌月"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {isConfirmed ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      確定済
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800">
+                      編集中
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* アクションボタン群 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-stone-100">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isConfirmed || products.length === 0}
+                    onClick={() => setShowDeliveryModal(true)}
+                    className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Plus className="w-4 h-4" />
+                    納品を追加
+                  </button>
+
+                  {monthDetail && monthDetail.summary.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySummary()}
+                      className="px-3 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 text-sm font-medium flex items-center gap-1.5 transition"
+                    >
+                      <Copy className="w-4 h-4" />
+                      {copiedNotice ? 'コピーしました！' : 'テキストコピー'}
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  {isConfirmed ? (
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleReopenMonth()}
+                      className="px-3.5 py-2 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 text-xs sm:text-sm font-medium flex items-center gap-1.5 transition disabled:opacity-50"
+                    >
+                      <Unlock className="w-4 h-4" />
+                      確定を解除して編集
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        actionBusy || !monthDetail || monthDetail.deliveries.length === 0
+                      }
+                      onClick={() => void handleConfirmMonth()}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Lock className="w-4 h-4" />
+                      {formatYearMonth(selectedYM)}分を確定保存
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {products.length === 0 && !loading && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 text-xs text-amber-800 flex items-center justify-between gap-2">
+                  <span>まず「商品マスタ」タブから商品名と単価を登録してください。</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('master')}
+                    className="font-bold underline shrink-0"
+                  >
+                    マスタ登録へ
+                  </button>
+                </div>
+              )}
+
+              {isConfirmed && monthDetail?.confirmed_at && (
+                <p className="text-xs text-stone-500">
+                  確定日時：{monthDetail.confirmed_at}（この月の金額は保存済みです）
+                </p>
+              )}
+            </div>
+
+            {/* 自動計算サマリー表 */}
+            <section className="space-y-2">
+              <div className="flex items-baseline justify-between">
+                <h2 className="text-base font-bold text-stone-800">
+                  {formatYearMonth(selectedYM)} 商品別集計
+                </h2>
+                {loading && <span className="text-xs text-stone-400">読み込み中...</span>}
+              </div>
+
+              <SummaryTable
+                rows={monthDetail?.summary ?? []}
+                totalQuantity={monthDetail?.total_quantity ?? 0}
+                grandTotal={monthDetail?.grand_total ?? 0}
+              />
+            </section>
+
+            {/* 納品日ごとの明細 */}
+            {monthDetail && (
+              <DeliveryHistory
+                deliveries={monthDetail.deliveries}
+                isConfirmed={isConfirmed}
+                onDelete={handleDeleteDelivery}
+              />
+            )}
+
+            {/* 過去月アーカイブ一覧 */}
+            {monthsList.length > 0 && (
+              <section className="bg-white rounded-xl border border-stone-200 p-4 shadow-sm space-y-3">
+                <h3 className="text-sm font-bold text-stone-700 flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-rose-500" />
+                  保存済みの月一覧（クリックで表示切替）
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                  {monthsList.map((m) => {
+                    const active = m.year_month === selectedYM;
+                    return (
+                      <button
+                        key={m.year_month}
+                        type="button"
+                        onClick={() => setSelectedYM(m.year_month)}
+                        className={`text-left p-3 rounded-xl border transition ${
+                          active
+                            ? 'border-rose-400 bg-rose-50/70 ring-1 ring-rose-300'
+                            : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="font-bold text-sm text-stone-800">
+                            {formatYearMonth(m.year_month)}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                              m.status === 'confirmed'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {m.status === 'confirmed' ? '確定済' : '編集中'}
+                          </span>
+                        </div>
+                        <p className="text-base font-bold text-rose-700 tabular-nums">
+                          {formatYen(m.total_amount)}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </>
+        ) : (
+          <ProductMaster
+            products={products}
+            onCreate={async (name, unitPrice) => {
+              await api.createProduct(name, unitPrice);
+              await loadProducts();
+            }}
+            onUpdate={async (id, name, unitPrice) => {
+              await api.updateProduct(id, name, unitPrice);
+              await loadProducts();
+            }}
+            onDelete={async (id) => {
+              await api.deleteProduct(id);
+              await loadProducts();
+            }}
+          />
+        )}
+      </main>
+
+      {showDeliveryModal && (
+        <DeliveryModal
+          selectedYearMonth={selectedYM}
+          products={products}
+          onClose={() => setShowDeliveryModal(false)}
+          onSubmit={handleCreateDeliveries}
+        />
+      )}
+    </div>
+  );
+}
