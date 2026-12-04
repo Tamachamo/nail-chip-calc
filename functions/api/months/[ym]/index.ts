@@ -1,5 +1,14 @@
 import { Env, errorResponse, jsonResponse } from '../../../../server/cf-env';
-import type { DeliveryRecord, MonthlyDetailResponse, MonthlySummaryRow } from '../../../../shared/types';
+import type {
+  DeliveryRecord,
+  ItemCategory,
+  MonthlyDetailResponse,
+  MonthlySummaryRow,
+} from '../../../../shared/types';
+
+interface SummaryQueryRow extends MonthlySummaryRow {
+  category: ItemCategory;
+}
 
 export const onRequestGet: PagesFunction<Env> = async ({ params, env }) => {
   const ym = String(params.ym ?? '');
@@ -20,23 +29,25 @@ export const onRequestGet: PagesFunction<Env> = async ({ params, env }) => {
 
   const summaryRes = await env.DB.prepare(
     `SELECT
+       category,
        product_name_snapshot AS product_name,
        unit_price_snapshot AS unit_price,
        SUM(quantity) AS total_quantity,
        SUM(quantity * unit_price_snapshot) AS total_amount
      FROM deliveries
      WHERE year_month = ?
-     GROUP BY product_name_snapshot, unit_price_snapshot
+     GROUP BY category, product_name_snapshot, unit_price_snapshot
      ORDER BY MIN(id) ASC`
   )
     .bind(ym)
-    .all<MonthlySummaryRow>();
+    .all<SummaryQueryRow>();
 
   const deliveriesRes = await env.DB.prepare(
     `SELECT
        id,
        year_month,
        delivery_date,
+       category,
        product_id,
        product_name_snapshot,
        unit_price_snapshot,
@@ -49,19 +60,56 @@ export const onRequestGet: PagesFunction<Env> = async ({ params, env }) => {
     .bind(ym)
     .all<DeliveryRecord>();
 
-  const summary = summaryRes.results ?? [];
-  const deliveries = deliveriesRes.results ?? [];
+  const allSummary = summaryRes.results ?? [];
+  const productSummary: MonthlySummaryRow[] = [];
+  const materialSummary: MonthlySummaryRow[] = [];
 
-  const grandTotal = summary.reduce((sum, row) => sum + Number(row.total_amount), 0);
-  const totalQuantity = summary.reduce((sum, row) => sum + Number(row.total_quantity), 0);
+  for (const row of allSummary) {
+    const cleanRow: MonthlySummaryRow = {
+      product_name: row.product_name,
+      unit_price: Number(row.unit_price),
+      total_quantity: Number(row.total_quantity),
+      total_amount: Number(row.total_amount),
+    };
+    if (row.category === 'material') {
+      materialSummary.push(cleanRow);
+    } else {
+      productSummary.push(cleanRow);
+    }
+  }
+
+  const productSubtotal = productSummary.reduce(
+    (sum, r) => sum + r.total_amount,
+    0
+  );
+  const productTotalQuantity = productSummary.reduce(
+    (sum, r) => sum + r.total_quantity,
+    0
+  );
+
+  const materialSubtotal = materialSummary.reduce(
+    (sum, r) => sum + r.total_amount,
+    0
+  );
+  const materialTotalQuantity = materialSummary.reduce(
+    (sum, r) => sum + r.total_quantity,
+    0
+  );
+
+  const deliveries = deliveriesRes.results ?? [];
 
   const payload: MonthlyDetailResponse = {
     year_month: ym,
     status: report?.status ?? 'draft',
     confirmed_at: report?.confirmed_at ?? null,
-    grand_total: grandTotal,
-    total_quantity: totalQuantity,
-    summary,
+    product_summary: productSummary,
+    product_subtotal: productSubtotal,
+    product_total_quantity: productTotalQuantity,
+    material_summary: materialSummary,
+    material_subtotal: materialSubtotal,
+    material_total_quantity: materialTotalQuantity,
+    grand_total: productSubtotal + materialSubtotal,
+    total_quantity: productTotalQuantity + materialTotalQuantity,
     deliveries,
   };
 
