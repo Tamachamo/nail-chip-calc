@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   History,
+  Layers,
   Lock,
   LogOut,
   Package,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   DeliveryItemPayload,
+  ItemCategory,
   MonthListItem,
   MonthlyDetailResponse,
   Product,
@@ -40,22 +42,24 @@ import { ProductMaster } from './components/ProductMaster';
 type ActiveTab = 'monthly' | 'master';
 
 export default function App() {
-  const [authenticated, setAuthenticated] = useState<boolean>(
-    () => Boolean(getSavedPasscode())
+  const [authenticated, setAuthenticated] = useState<boolean>(() =>
+    Boolean(getSavedPasscode())
   );
   const [activeTab, setActiveTab] = useState<ActiveTab>('monthly');
   const [selectedYM, setSelectedYM] = useState<string>(getCurrentYearMonth);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [monthsList, setMonthsList] = useState<MonthListItem[]>([]);
-  const [monthDetail, setMonthDetail] = useState<MonthlyDetailResponse | null>(null);
+  const [monthDetail, setMonthDetail] = useState<MonthlyDetailResponse | null>(
+    null
+  );
 
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
   const [infoBanner, setInfoBanner] = useState('');
   const [copiedNotice, setCopiedNotice] = useState(false);
-  const [showDeliveryModal, setShowDeliveryModal] = useState(false);
+  const [modalCategory, setModalCategory] = useState<ItemCategory | null>(null);
 
   const handleApiError = useCallback((err: unknown) => {
     if (err instanceof ApiError && err.status === 401) {
@@ -63,7 +67,9 @@ export default function App() {
       setAuthenticated(false);
       return;
     }
-    setErrorBanner(err instanceof Error ? err.message : '通信エラーが発生しました。');
+    setErrorBanner(
+      err instanceof Error ? err.message : '通信エラーが発生しました。'
+    );
   }, []);
 
   const loadProducts = useCallback(async () => {
@@ -86,7 +92,11 @@ export default function App() {
       setLoading(true);
       setErrorBanner('');
       try {
-        await Promise.all([loadProducts(), loadMonthsList(), loadMonthDetail(ym)]);
+        await Promise.all([
+          loadProducts(),
+          loadMonthsList(),
+          loadMonthDetail(ym),
+        ]);
       } catch (err) {
         handleApiError(err);
       } finally {
@@ -109,13 +119,16 @@ export default function App() {
 
   const handleCreateDeliveries = async (
     deliveryDate: string,
+    category: ItemCategory,
     items: DeliveryItemPayload[]
   ) => {
-    const res = await api.createDeliveries(deliveryDate, items);
+    const res = await api.createDeliveries(deliveryDate, category, items);
 
     if (res.auto_registered_products.length > 0) {
+      const masterName =
+        res.category === 'material' ? '商材マスタ' : '商品マスタ';
       setInfoBanner(
-        `商品マスタに自動登録しました：${res.auto_registered_products.join('、')}`
+        `${masterName}に自動登録しました：${res.auto_registered_products.join('、')}`
       );
       window.setTimeout(() => setInfoBanner(''), 5000);
     }
@@ -144,7 +157,9 @@ export default function App() {
   const handleConfirmMonth = async () => {
     if (
       !window.confirm(
-        `${formatYearMonth(selectedYM)}分を確定してデータベースに保存しますか？\n（確定後は誤操作防止のためロックされますが、必要時に解除も可能です）`
+        `${formatYearMonth(
+          selectedYM
+        )}分を確定してデータベースに保存しますか？\n（確定後は誤操作防止のためロックされますが、必要時に解除も可能です）`
       )
     ) {
       return;
@@ -164,7 +179,9 @@ export default function App() {
   const handleReopenMonth = async () => {
     if (
       !window.confirm(
-        `${formatYearMonth(selectedYM)}分の確定を解除して、再編集できるようにしますか？`
+        `${formatYearMonth(
+          selectedYM
+        )}分の確定を解除して、再編集できるようにしますか？`
       )
     ) {
       return;
@@ -182,16 +199,54 @@ export default function App() {
   };
 
   const handleCopySummary = async () => {
-    if (!monthDetail || monthDetail.summary.length === 0) return;
-    const lines = [
+    if (
+      !monthDetail ||
+      (monthDetail.product_summary.length === 0 &&
+        monthDetail.material_summary.length === 0)
+    ) {
+      return;
+    }
+
+    const lines: string[] = [
       `【${formatYearMonth(monthDetail.year_month)} ネイルチップ制作費】`,
-      ...monthDetail.summary.map(
-        (r) =>
-          `・${r.product_name}：${r.total_quantity}個 × ${formatYen(r.unit_price)} = ${formatYen(r.total_amount)}`
-      ),
-      '--------------------',
-      `合計：${monthDetail.total_quantity}個 / ${formatYen(monthDetail.grand_total)}`,
     ];
+
+    if (monthDetail.product_summary.length > 0) {
+      lines.push('■ 商品');
+      for (const r of monthDetail.product_summary) {
+        lines.push(
+          `・${r.product_name}：${r.total_quantity}個 × ${formatYen(
+            r.unit_price
+          )} = ${formatYen(r.total_amount)}`
+        );
+      }
+      lines.push(
+        `商品小計：${monthDetail.product_total_quantity}個 / ${formatYen(
+          monthDetail.product_subtotal
+        )}`
+      );
+    }
+
+    if (monthDetail.material_summary.length > 0) {
+      if (monthDetail.product_summary.length > 0) lines.push('');
+      lines.push('■ 商材');
+      for (const r of monthDetail.material_summary) {
+        lines.push(
+          `・${r.product_name}：${r.total_quantity}個 × ${formatYen(
+            r.unit_price
+          )} = ${formatYen(r.total_amount)}`
+        );
+      }
+      lines.push(
+        `商材小計：${monthDetail.material_total_quantity}個 / ${formatYen(
+          monthDetail.material_subtotal
+        )}`
+      );
+    }
+
+    lines.push('--------------------');
+    lines.push(`総合計：${formatYen(monthDetail.grand_total)}`);
+
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopiedNotice(true);
@@ -206,6 +261,10 @@ export default function App() {
   }
 
   const isConfirmed = monthDetail?.status === 'confirmed';
+  const hasAnySummary =
+    Boolean(monthDetail) &&
+    (monthDetail!.product_summary.length > 0 ||
+      monthDetail!.material_summary.length > 0);
 
   return (
     <div className="min-h-screen bg-stone-50 pb-12">
@@ -255,7 +314,7 @@ export default function App() {
             }`}
           >
             <Package className="w-4 h-4" />
-            商品マスタ
+            マスタ管理
             <span className="ml-0.5 text-xs px-1.5 py-0.5 rounded-full bg-stone-100 text-stone-600">
               {products.length}
             </span>
@@ -301,7 +360,9 @@ export default function App() {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setSelectedYM((ym) => shiftYearMonth(ym, -1))}
+                    onClick={() =>
+                      setSelectedYM((ym) => shiftYearMonth(ym, -1))
+                    }
                     className="p-2 rounded-lg border border-stone-200 hover:bg-stone-100 text-stone-600"
                     title="前月"
                   >
@@ -345,14 +406,24 @@ export default function App() {
                   <button
                     type="button"
                     disabled={isConfirmed}
-                    onClick={() => setShowDeliveryModal(true)}
+                    onClick={() => setModalCategory('product')}
                     className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Plus className="w-4 h-4" />
-                    納品を追加
+                    商品を追加
                   </button>
 
-                  {monthDetail && monthDetail.summary.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isConfirmed}
+                    onClick={() => setModalCategory('material')}
+                    className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Layers className="w-4 h-4" />
+                    商材を追加
+                  </button>
+
+                  {hasAnySummary && (
                     <button
                       type="button"
                       onClick={() => void handleCopySummary()}
@@ -379,7 +450,9 @@ export default function App() {
                     <button
                       type="button"
                       disabled={
-                        actionBusy || !monthDetail || monthDetail.deliveries.length === 0
+                        actionBusy ||
+                        !monthDetail ||
+                        monthDetail.deliveries.length === 0
                       }
                       onClick={() => void handleConfirmMonth()}
                       className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
@@ -398,23 +471,88 @@ export default function App() {
               )}
             </div>
 
-            {/* 自動計算サマリー表 */}
+            {/* 自動計算サマリー（商品小計・商材小計・総合計） */}
+            <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white rounded-xl border border-rose-200 p-4 shadow-sm">
+                <div className="flex items-center justify-between text-xs font-semibold text-rose-700 mb-1">
+                  <span>商品小計</span>
+                  <span className="tabular-nums text-stone-500 font-normal">
+                    {(monthDetail?.product_total_quantity ?? 0).toLocaleString(
+                      'ja-JP'
+                    )}
+                    点
+                  </span>
+                </div>
+                <p className="text-xl font-bold text-stone-800 tabular-nums">
+                  {formatYen(monthDetail?.product_subtotal ?? 0)}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-xl border border-teal-200 p-4 shadow-sm">
+                <div className="flex items-center justify-between text-xs font-semibold text-teal-700 mb-1">
+                  <span>商材小計</span>
+                  <span className="tabular-nums text-stone-500 font-normal">
+                    {(monthDetail?.material_total_quantity ?? 0).toLocaleString(
+                      'ja-JP'
+                    )}
+                    点
+                  </span>
+                </div>
+                <p className="text-xl font-bold text-stone-800 tabular-nums">
+                  {formatYen(monthDetail?.material_subtotal ?? 0)}
+                </p>
+              </div>
+
+              <div className="bg-gradient-to-br from-rose-600 to-rose-700 rounded-xl p-4 shadow-sm text-white">
+                <div className="flex items-center justify-between text-xs font-semibold text-rose-100 mb-1">
+                  <span>総合計（商品＋商材）</span>
+                  <span className="tabular-nums text-rose-100 font-normal">
+                    {(monthDetail?.total_quantity ?? 0).toLocaleString('ja-JP')}
+                    点
+                  </span>
+                </div>
+                <p className="text-2xl font-extrabold tabular-nums">
+                  {formatYen(monthDetail?.grand_total ?? 0)}
+                </p>
+              </div>
+            </section>
+
+            {/* 商品別集計テーブル */}
             <section className="space-y-2">
               <div className="flex items-baseline justify-between">
                 <h2 className="text-base font-bold text-stone-800">
                   {formatYearMonth(selectedYM)} 商品別集計
                 </h2>
-                {loading && <span className="text-xs text-stone-400">読み込み中...</span>}
+                {loading && (
+                  <span className="text-xs text-stone-400">読み込み中...</span>
+                )}
               </div>
 
               <SummaryTable
-                rows={monthDetail?.summary ?? []}
-                totalQuantity={monthDetail?.total_quantity ?? 0}
-                grandTotal={monthDetail?.grand_total ?? 0}
+                category="product"
+                rows={monthDetail?.product_summary ?? []}
+                totalQuantity={monthDetail?.product_total_quantity ?? 0}
+                subtotal={monthDetail?.product_subtotal ?? 0}
               />
             </section>
 
-            {/* 納品日ごとの明細 */}
+            {/* 商材別集計テーブル */}
+            <section className="space-y-2">
+              <div className="flex items-baseline justify-between">
+                <h2 className="text-base font-bold text-stone-800">
+                  {formatYearMonth(selectedYM)} 商材別集計
+                </h2>
+              </div>
+
+              <SummaryTable
+                category="material"
+                rows={monthDetail?.material_summary ?? []}
+                totalQuantity={monthDetail?.material_total_quantity ?? 0}
+                subtotal={monthDetail?.material_subtotal ?? 0}
+              />
+            </section>
+
+            {/* 日付ごとの明細 */}
             {monthDetail && (
               <DeliveryHistory
                 deliveries={monthDetail.deliveries}
@@ -471,8 +609,8 @@ export default function App() {
         ) : (
           <ProductMaster
             products={products}
-            onCreate={async (name, unitPrice) => {
-              await api.createProduct(name, unitPrice);
+            onCreate={async (name, unitPrice, category) => {
+              await api.createProduct(name, unitPrice, category);
               await loadProducts();
             }}
             onUpdate={async (id, name, unitPrice) => {
@@ -487,11 +625,12 @@ export default function App() {
         )}
       </main>
 
-      {showDeliveryModal && (
+      {modalCategory && (
         <DeliveryModal
+          initialCategory={modalCategory}
           selectedYearMonth={selectedYM}
           products={products}
-          onClose={() => setShowDeliveryModal(false)}
+          onClose={() => setModalCategory(null)}
           onSubmit={handleCreateDeliveries}
         />
       )}
