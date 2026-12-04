@@ -1,4 +1,8 @@
-import { Env, errorResponse } from '../../server/cf-env';
+import {
+  Env,
+  ensureCategorySchema,
+  errorResponse,
+} from '../../server/cf-env';
 
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, next } = context;
@@ -26,6 +30,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   try {
+    await ensureCategorySchema(env.DB);
     return await next();
   } catch (err) {
     console.error('API Error:', err);
