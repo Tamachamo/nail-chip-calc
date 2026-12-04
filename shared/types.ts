@@ -1,7 +1,10 @@
+export type ItemCategory = 'product' | 'material';
+
 export interface Product {
   id: number;
   name: string;
   unit_price: number;
+  category: ItemCategory;
   is_active: number;
   created_at?: string;
 }
@@ -10,6 +13,7 @@ export interface DeliveryRecord {
   id: number;
   year_month: string;
   delivery_date: string;
+  category: ItemCategory;
   product_id: number;
   product_name_snapshot: string;
   unit_price_snapshot: number;
@@ -27,6 +31,7 @@ export interface DeliveryItemPayload {
 export interface CreateDeliveriesResponse {
   ok: boolean;
   year_month: string;
+  category: ItemCategory;
   inserted_count: number;
   auto_registered_products: string[];
 }
@@ -50,8 +55,13 @@ export interface MonthlyDetailResponse {
   year_month: string;
   status: 'draft' | 'confirmed';
   confirmed_at: string | null;
+  product_summary: MonthlySummaryRow[];
+  product_subtotal: number;
+  product_total_quantity: number;
+  material_summary: MonthlySummaryRow[];
+  material_subtotal: number;
+  material_total_quantity: number;
   grand_total: number;
   total_quantity: number;
-  summary: MonthlySummaryRow[];
   deliveries: DeliveryRecord[];
 }
