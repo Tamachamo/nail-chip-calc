@@ -1,13 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import type { DeliveryItemPayload, Product } from '../../shared/types';
-import { formatYen, getCurrentYearMonth, getTodayDateString } from '../lib/format';
+import type {
+  DeliveryItemPayload,
+  ItemCategory,
+  Product,
+} from '../../shared/types';
+import {
+  formatYen,
+  getCurrentYearMonth,
+  getTodayDateString,
+} from '../lib/format';
 
 interface DeliveryModalProps {
+  initialCategory: ItemCategory;
   selectedYearMonth: string;
   products: Product[];
   onClose: () => void;
-  onSubmit: (deliveryDate: string, items: DeliveryItemPayload[]) => Promise<void>;
+  onSubmit: (
+    deliveryDate: string,
+    category: ItemCategory,
+    items: DeliveryItemPayload[]
+  ) => Promise<void>;
 }
 
 interface FormRow {
@@ -29,6 +42,7 @@ function createEmptyRow(): FormRow {
 }
 
 export const DeliveryModal: React.FC<DeliveryModalProps> = ({
+  initialCategory,
   selectedYearMonth,
   products,
   onClose,
@@ -39,19 +53,29 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
       ? getTodayDateString()
       : `${selectedYearMonth}-01`;
 
+  const [category, setCategory] = useState<ItemCategory>(initialCategory);
   const [deliveryDate, setDeliveryDate] = useState(defaultDate);
   const [rows, setRows] = useState<FormRow[]>([createEmptyRow()]);
   const [openDropdownKey, setOpenDropdownKey] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const isMaterial = category === 'material';
+  const itemLabel = isMaterial ? '商材' : '商品';
+
+  // 選択中の区分（商品 / 商材）のマスタのみを候補にする
+  const scopedProducts = useMemo(
+    () => products.filter((p) => (p.category ?? 'product') === category),
+    [products, category]
+  );
+
   const productByName = useMemo(() => {
     const map = new Map<string, Product>();
-    for (const p of products) {
+    for (const p of scopedProducts) {
       map.set(p.name.trim(), p);
     }
     return map;
-  }, [products]);
+  }, [scopedProducts]);
 
   const previewTotal = useMemo(() => {
     return rows.reduce((sum, row) => {
@@ -70,12 +94,21 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
     }, 0);
   }, [rows]);
 
+  const handleCategorySwitch = (nextCategory: ItemCategory) => {
+    if (nextCategory === category) return;
+    setCategory(nextCategory);
+    setOpenDropdownKey(null);
+    setError('');
+  };
+
   const addRow = () => {
     setRows((prev) => [...prev, createEmptyRow()]);
   };
 
   const removeRow = (key: string) => {
-    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== key) : prev));
+    setRows((prev) =>
+      prev.length > 1 ? prev.filter((r) => r.key !== key) : prev
+    );
     if (openDropdownKey === key) {
       setOpenDropdownKey(null);
     }
@@ -89,7 +122,6 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
         return {
           ...r,
           product_name: value,
-          // 既存マスタと一致したら単価を自動入力
           unit_price: matched ? String(matched.unit_price) : r.unit_price,
           update_master_price: false,
         };
@@ -129,7 +161,7 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
     setError('');
 
     if (!deliveryDate) {
-      setError('納品日を選択してください。');
+      setError('日付を選択してください。');
       return;
     }
 
@@ -141,7 +173,7 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
       const qty = Number(rows[i].quantity);
 
       if (!name) {
-        setError(`${i + 1}行目の商品名を入力してください。`);
+        setError(`${i + 1}行目の${itemLabel}名を入力してください。`);
         return;
       }
       if (priceStr === '' || !Number.isInteger(price) || price < 0) {
@@ -163,7 +195,7 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
 
     setSubmitting(true);
     try {
-      await onSubmit(deliveryDate, parsedItems);
+      await onSubmit(deliveryDate, category, parsedItems);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '登録に失敗しました。');
@@ -180,9 +212,11 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
         {/* ヘッダー */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200">
           <div>
-            <h2 className="text-base font-bold text-stone-800">納品データを追加</h2>
+            <h2 className="text-base font-bold text-stone-800">
+              {isMaterial ? '商材データを追加' : '商品（納品）データを追加'}
+            </h2>
             <p className="text-[11px] text-stone-500 mt-0.5">
-              初めての商品名もそのまま入力OK（自動でマスタ登録されます）
+              初めての{itemLabel}名もそのまま入力OK（自動で{itemLabel}マスタに登録されます）
             </p>
           </div>
           <button
@@ -195,34 +229,68 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
         </div>
 
         {/* フォーム本体 */}
-        <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-hidden">
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-col flex-1 overflow-hidden"
+        >
           <div className="p-5 overflow-y-auto space-y-4">
-            {/* 納品日 */}
+            {/* 区分切替（商品 / 商材） */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-stone-100 border border-stone-200">
+              <button
+                type="button"
+                onClick={() => handleCategorySwitch('product')}
+                className={`py-2 rounded-lg text-xs sm:text-sm font-bold transition ${
+                  !isMaterial
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'text-stone-600 hover:text-stone-800'
+                }`}
+              >
+                商品（ネイルチップ）
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCategorySwitch('material')}
+                className={`py-2 rounded-lg text-xs sm:text-sm font-bold transition ${
+                  isMaterial
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : 'text-stone-600 hover:text-stone-800'
+                }`}
+              >
+                商材（パーツ・資材等）
+              </button>
+            </div>
+
+            {/* 日付 */}
             <div>
               <label className="block text-xs font-semibold text-stone-600 mb-1.5">
-                納品日
+                {isMaterial ? '日付（納品日・購入日など）' : '納品日'}
               </label>
               <input
                 type="date"
                 value={deliveryDate}
                 onChange={(e) => setDeliveryDate(e.target.value)}
                 required
-                className="w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-rose-300"
+                className={`w-full px-3 py-2 rounded-lg border border-stone-300 text-sm focus:outline-none focus:ring-2 ${
+                  isMaterial ? 'focus:ring-teal-300' : 'focus:ring-rose-300'
+                }`}
               />
               {isDifferentMonth && (
                 <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mt-2">
-                  ※ 現在表示中の月と異なる日付です。登録すると {deliveryDate.slice(0, 7)} の集計に反映されます。
+                  ※ 現在表示中の月と異なる日付です。登録すると{' '}
+                  {deliveryDate.slice(0, 7)} の集計に反映されます。
                 </p>
               )}
             </div>
 
-            {/* 商品リスト */}
+            {/* 項目リスト */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-stone-600">
-                  納品した商品・単価・数量
+                  {itemLabel}・単価・数量
                 </label>
-                <span className="text-xs text-stone-400">複数商品を追加できます</span>
+                <span className="text-xs text-stone-400">
+                  複数行を追加できます
+                </span>
               </div>
 
               {rows.map((row, idx) => {
@@ -247,7 +315,7 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                   parsedPrice !== matchedProduct!.unit_price;
 
                 const query = trimmedName.toLowerCase();
-                const candidates = products.filter((p) =>
+                const candidates = scopedProducts.filter((p) =>
                   query === '' ? true : p.name.toLowerCase().includes(query)
                 );
                 const showDropdown =
@@ -258,11 +326,11 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                     key={row.key}
                     className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 space-y-2.5"
                   >
-                    {/* 行ヘッダー（番号・ステータスバッジ・削除ボタン） */}
+                    {/* 行ヘッダー */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-xs font-bold text-stone-500">
-                          商品 {idx + 1}
+                          {itemLabel} {idx + 1}
                         </span>
                         {matchedProduct && (
                           <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
@@ -270,9 +338,15 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                           </span>
                         )}
                         {isNewProduct && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                              isMaterial
+                                ? 'bg-teal-100 text-teal-700'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
                             <Sparkles className="w-3 h-3" />
-                            マスタに自動登録
+                            {itemLabel}マスタに自動登録
                           </span>
                         )}
                       </div>
@@ -288,7 +362,7 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                       </button>
                     </div>
 
-                    {/* 商品名（自由入力 + 登録済み候補ドロップダウン） */}
+                    {/* 名称（自由入力 + 登録済み候補ドロップダウン） */}
                     <div className="relative">
                       <div className="relative flex items-center">
                         <input
@@ -298,7 +372,9 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                             handleProductNameChange(row.key, e.target.value)
                           }
                           onFocus={() => {
-                            if (products.length > 0) setOpenDropdownKey(row.key);
+                            if (scopedProducts.length > 0) {
+                              setOpenDropdownKey(row.key);
+                            }
                           }}
                           onBlur={() => {
                             setOpenDropdownKey((curr) =>
@@ -309,15 +385,21 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                             if (e.key === 'Escape') setOpenDropdownKey(null);
                           }}
                           placeholder={
-                            products.length > 0
-                              ? '商品名を入力、または候補から選択'
+                            scopedProducts.length > 0
+                              ? `${itemLabel}名を入力、または候補から選択`
+                              : isMaterial
+                              ? '商材名を入力（例：チップケース / 粘着グミ）'
                               : '商品名を入力（例：ワンカラー）'
                           }
                           required
                           autoComplete="off"
-                          className="w-full pl-3 pr-9 py-2 rounded-lg border border-stone-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-rose-300"
+                          className={`w-full pl-3 pr-9 py-2 rounded-lg border border-stone-300 bg-white text-sm focus:outline-none focus:ring-2 ${
+                            isMaterial
+                              ? 'focus:ring-teal-300'
+                              : 'focus:ring-rose-300'
+                          }`}
                         />
-                        {products.length > 0 && (
+                        {scopedProducts.length > 0 && (
                           <button
                             type="button"
                             tabIndex={-1}
@@ -345,7 +427,11 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                                   e.preventDefault();
                                   handleSelectCandidate(row.key, p);
                                 }}
-                                className="w-full px-3 py-2 text-left text-sm hover:bg-rose-50 flex items-center justify-between gap-2"
+                                className={`w-full px-3 py-2 text-left text-sm flex items-center justify-between gap-2 ${
+                                  isMaterial
+                                    ? 'hover:bg-teal-50'
+                                    : 'hover:bg-rose-50'
+                                }`}
                               >
                                 <span className="font-medium text-stone-800 truncate">
                                   {p.name}
@@ -373,11 +459,19 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                             step={1}
                             value={row.unit_price}
                             onChange={(e) =>
-                              updateRowField(row.key, 'unit_price', e.target.value)
+                              updateRowField(
+                                row.key,
+                                'unit_price',
+                                e.target.value
+                              )
                             }
-                            placeholder="例: 1500"
+                            placeholder={isMaterial ? '例: 300' : '例: 1500'}
                             required
-                            className="w-full pl-3 pr-7 py-2 rounded-lg border border-stone-300 bg-white text-sm text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-300"
+                            className={`w-full pl-3 pr-7 py-2 rounded-lg border border-stone-300 bg-white text-sm text-right tabular-nums focus:outline-none focus:ring-2 ${
+                              isMaterial
+                                ? 'focus:ring-teal-300'
+                                : 'focus:ring-rose-300'
+                            }`}
                           />
                           <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-stone-400">
                             円
@@ -398,12 +492,18 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                             updateRowField(row.key, 'quantity', e.target.value)
                           }
                           required
-                          className="w-full px-2.5 py-2 rounded-lg border border-stone-300 bg-white text-sm text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-rose-300"
+                          className={`w-full px-2.5 py-2 rounded-lg border border-stone-300 bg-white text-sm text-right tabular-nums focus:outline-none focus:ring-2 ${
+                            isMaterial
+                              ? 'focus:ring-teal-300'
+                              : 'focus:ring-rose-300'
+                          }`}
                         />
                       </div>
 
                       <div className="col-span-3 text-right pb-2">
-                        <span className="block text-[10px] text-stone-400">小計</span>
+                        <span className="block text-[10px] text-stone-400">
+                          小計
+                        </span>
                         <span className="text-sm font-bold text-stone-800 tabular-nums">
                           {formatYen(lineTotal)}
                         </span>
@@ -426,7 +526,7 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
                           className="rounded border-stone-300 text-rose-600 focus:ring-rose-400"
                         />
                         <span>
-                          マスタの標準単価も{' '}
+                          {itemLabel}マスタの標準単価も{' '}
                           <strong className="text-stone-800">
                             {formatYen(parsedPrice)}
                           </strong>{' '}
@@ -441,10 +541,14 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
               <button
                 type="button"
                 onClick={addRow}
-                className="w-full py-2.5 rounded-xl border-2 border-dashed border-stone-300 text-stone-600 hover:border-rose-400 hover:text-rose-600 hover:bg-rose-50/40 text-sm font-medium flex items-center justify-center gap-1.5 transition"
+                className={`w-full py-2.5 rounded-xl border-2 border-dashed border-stone-300 text-stone-600 text-sm font-medium flex items-center justify-center gap-1.5 transition ${
+                  isMaterial
+                    ? 'hover:border-teal-400 hover:text-teal-600 hover:bg-teal-50/40'
+                    : 'hover:border-rose-400 hover:text-rose-600 hover:bg-rose-50/40'
+                }`}
               >
                 <Plus className="w-4 h-4" />
-                商品行を追加
+                {itemLabel}行を追加
               </button>
             </div>
 
@@ -458,8 +562,14 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
           {/* フッター */}
           <div className="px-5 py-4 border-t border-stone-200 bg-stone-50 rounded-b-2xl flex items-center justify-between gap-3">
             <div>
-              <span className="text-xs text-stone-500 block">この納品日の合計</span>
-              <span className="text-lg font-bold text-rose-700 tabular-nums">
+              <span className="text-xs text-stone-500 block">
+                今回登録する{itemLabel}の合計
+              </span>
+              <span
+                className={`text-lg font-bold tabular-nums ${
+                  isMaterial ? 'text-teal-700' : 'text-rose-700'
+                }`}
+              >
                 {formatYen(previewTotal)}
               </span>
             </div>
@@ -476,7 +586,11 @@ export const DeliveryModal: React.FC<DeliveryModalProps> = ({
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold shadow-sm transition disabled:opacity-50"
+                className={`px-5 py-2 rounded-lg text-white text-sm font-semibold shadow-sm transition disabled:opacity-50 ${
+                  isMaterial
+                    ? 'bg-teal-600 hover:bg-teal-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
               >
                 {submitting ? '登録中...' : '登録する'}
               </button>
