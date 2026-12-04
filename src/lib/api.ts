@@ -1,6 +1,7 @@
 import type {
   CreateDeliveriesResponse,
   DeliveryItemPayload,
+  ItemCategory,
   MonthListItem,
   MonthlyDetailResponse,
   Product,
@@ -49,7 +50,10 @@ async function request<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(data.error || `エラーが発生しました (${res.status})`, res.status);
+    throw new ApiError(
+      data.error || `エラーが発生しました (${res.status})`,
+      res.status
+    );
   }
   return data as T;
 }
@@ -67,15 +71,23 @@ export const api = {
     return data.products;
   },
 
-  async createProduct(name: string, unit_price: number): Promise<Product> {
+  async createProduct(
+    name: string,
+    unit_price: number,
+    category: ItemCategory = 'product'
+  ): Promise<Product> {
     const data = await request<{ product: Product }>('/api/products', {
       method: 'POST',
-      body: JSON.stringify({ name, unit_price }),
+      body: JSON.stringify({ name, unit_price, category }),
     });
     return data.product;
   },
 
-  async updateProduct(id: number, name: string, unit_price: number): Promise<Product> {
+  async updateProduct(
+    id: number,
+    name: string,
+    unit_price: number
+  ): Promise<Product> {
     const data = await request<{ product: Product }>(`/api/products/${id}`, {
       method: 'PUT',
       body: JSON.stringify({ name, unit_price }),
@@ -112,11 +124,12 @@ export const api = {
 
   async createDeliveries(
     delivery_date: string,
+    category: ItemCategory,
     items: DeliveryItemPayload[]
   ): Promise<CreateDeliveriesResponse> {
     return request<CreateDeliveriesResponse>('/api/deliveries', {
       method: 'POST',
-      body: JSON.stringify({ delivery_date, items }),
+      body: JSON.stringify({ delivery_date, category, items }),
     });
   },
 
