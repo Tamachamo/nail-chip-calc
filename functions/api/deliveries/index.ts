@@ -2,6 +2,7 @@ import { Env, errorResponse, jsonResponse } from '../../../server/cf-env';
 import type {
   CreateDeliveriesResponse,
   DeliveryItemPayload,
+  ItemCategory,
   Product,
 } from '../../../shared/types';
 
@@ -13,7 +14,11 @@ interface ValidatedItem {
 }
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
-  let body: { delivery_date?: string; items?: DeliveryItemPayload[] };
+  let body: {
+    delivery_date?: string;
+    category?: ItemCategory;
+    items?: DeliveryItemPayload[];
+  };
   try {
     body = await request.json();
   } catch {
@@ -22,12 +27,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   const deliveryDate = String(body.delivery_date ?? '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)) {
-    return errorResponse('納品日は YYYY-MM-DD 形式で指定してください。', 400);
+    return errorResponse('日付は YYYY-MM-DD 形式で指定してください。', 400);
   }
+
+  const category: ItemCategory =
+    body.category === 'material' ? 'material' : 'product';
+  const label = category === 'material' ? '商材' : '商品';
 
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (rawItems.length === 0) {
-    return errorResponse('商品を1件以上追加してください。', 400);
+    return errorResponse(`${label}を1件以上追加してください。`, 400);
   }
 
   const yearMonth = deliveryDate.slice(0, 7);
@@ -55,13 +64,19 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const quantity = Number(raw.quantity);
 
     if (!productName) {
-      return errorResponse(`${i + 1}行目の商品名を入力してください。`, 400);
+      return errorResponse(`${i + 1}行目の${label}名を入力してください。`, 400);
     }
     if (!Number.isInteger(unitPrice) || unitPrice < 0) {
-      return errorResponse(`${i + 1}行目の単価は0以上の整数で入力してください。`, 400);
+      return errorResponse(
+        `${i + 1}行目の単価は0以上の整数で入力してください。`,
+        400
+      );
     }
     if (!Number.isInteger(quantity) || quantity <= 0) {
-      return errorResponse(`${i + 1}行目の数量は1以上の整数で入力してください。`, 400);
+      return errorResponse(
+        `${i + 1}行目の数量は1以上の整数で入力してください。`,
+        400
+      );
     }
 
     items.push({
@@ -72,17 +87,19 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     });
   }
 
-  // 既存の有効な商品マスタを全件取得し、商品名で引けるようにする
+  // 同じ区分の有効マスタを全件取得し、名称で引けるようにする
   const productsRes = await env.DB.prepare(
-    'SELECT id, name, unit_price, is_active FROM products WHERE is_active = 1'
-  ).all<Product>();
+    'SELECT id, name, unit_price, category, is_active FROM products WHERE is_active = 1 AND category = ?'
+  )
+    .bind(category)
+    .all<Product>();
 
   const productByName = new Map<string, Product>();
   for (const p of productsRes.results ?? []) {
     productByName.set(p.name.trim(), p);
   }
 
-  // 未登録の商品を順次マスタへ自動登録（同一送信内の重複商品名は1回だけ登録）
+  // 未登録の項目を順次マスタへ自動登録（同一送信内の重複名称は1回だけ登録）
   const autoRegisteredProducts: string[] = [];
   const masterPriceUpdates = new Map<number, number>();
   const resolvedItems: Array<{ product_id: number; item: ValidatedItem }> = [];
@@ -92,9 +109,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     if (!product) {
       const insertRes = await env.DB.prepare(
-        'INSERT INTO products (name, unit_price, is_active) VALUES (?, ?, 1)'
+        'INSERT INTO products (name, unit_price, category, is_active) VALUES (?, ?, ?, 1)'
       )
-        .bind(item.product_name, item.unit_price)
+        .bind(item.product_name, item.unit_price, category)
         .run();
 
       const newId = Number(insertRes.meta.last_row_id);
@@ -102,6 +119,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         id: newId,
         name: item.product_name,
         unit_price: item.unit_price,
+        category,
         is_active: 1,
       };
       productByName.set(item.product_name, product);
@@ -133,16 +151,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     ).bind(yearMonth)
   );
 
-  // 各商品を納品明細に挿入（入力時の商品名・単価をスナップショット保存）
+  // 各項目を明細に挿入（入力時の名称・単価をスナップショット保存）
   for (const { product_id, item } of resolvedItems) {
     statements.push(
       env.DB.prepare(
         `INSERT INTO deliveries
-          (year_month, delivery_date, product_id, product_name_snapshot, unit_price_snapshot, quantity)
-         VALUES (?, ?, ?, ?, ?, ?)`
+          (year_month, delivery_date, category, product_id, product_name_snapshot, unit_price_snapshot, quantity)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         yearMonth,
         deliveryDate,
+        category,
         product_id,
         item.product_name,
         item.unit_price,
@@ -151,7 +170,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     );
   }
 
-  // 合計金額を再計算して monthly_reports に反映
+  // 両方の合計金額（商品＋商材）を再計算して monthly_reports に反映
   statements.push(
     env.DB.prepare(
       `UPDATE monthly_reports
@@ -169,6 +188,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const response: CreateDeliveriesResponse = {
     ok: true,
     year_month: yearMonth,
+    category,
     inserted_count: items.length,
     auto_registered_products: autoRegisteredProducts,
   };
